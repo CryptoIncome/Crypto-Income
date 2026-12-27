@@ -1,25 +1,30 @@
 
 """Market-data adapters for CRYPTO INCOME."""
 import math
-import os
 import random
 import time
-import threading
+from datetime import datetime, timezone
 
-from otcharts import Client
+import httpx
 
 PAIRS = [
-    "AUD/CAD OTC",
-    "EUR/USD OTC",
-    "GBP/JPY OTC",
-    "USD/JPY OTC",
-    "EUR/GBP OTC",
+    "AUD/CAD",
+    "EUR/USD",
+    "GBP/JPY",
+    "USD/JPY",
+    "EUR/GBP",
 ]
 
+SYMBOLS = {
+    "AUD/CAD": "AUDCAD",
+    "EUR/USD": "EURUSD",
+    "GBP/JPY": "GBPJPY",
+    "USD/JPY": "USDJPY",
+    "EUR/GBP": "EURGBP",
+}
+
 _cache = {}
-_symbols = None
-_lock = threading.RLock()
-CACHE_SECONDS = 300
+CACHE_SECONDS = 30
 
 
 class DemoFeed:
@@ -31,13 +36,14 @@ class DemoFeed:
         rows = []
 
         for i in range(limit):
-            drift = math.sin((i + seed) / 8) * 0.08 + rng.uniform(-0.12, 0.12)
+            drift = math.sin((i + seed) / 8) * 0.08
+            drift += rng.uniform(-0.12, 0.12)
             o, c = price, max(1, price + drift)
             rows.append({
                 "time": now - (limit-i)*60,
                 "open": round(o, 5),
-                "high": round(max(o, c) + rng.uniform(.01, .08), 5),
-                "low": round(min(o, c) - rng.uniform(.01, .08), 5),
+                "high": round(max(o, c) + 0.05, 5),
+                "low": round(min(o, c) - 0.05, 5),
                 "close": round(c, 5),
             })
             price = c
@@ -45,82 +51,73 @@ class DemoFeed:
         return rows
 
 
-class LiveOTCFeed:
-    def __init__(self):
-        if not os.getenv("OTCHARTS_API_KEY", "").strip():
-            raise RuntimeError("OTCHARTS_API_KEY is missing in Render")
-
-        self.client = Client()
-
-    def get_symbols(self):
-        global _symbols
-
-        with _lock:
-            if _symbols is None:
-                _symbols = self.client.symbols("otc")
-            return _symbols
-
-    @staticmethod
-    def normalize(value):
-        return "".join(
-            char for char in str(value).upper()
-            if char.isalnum()
-        ).removesuffix("OTC")
-
-    def resolve_symbol(self, display_name):
-        wanted = self.normalize(display_name)
-
-        for item in self.get_symbols():
-            if self.normalize(item.name) == wanted:
-                return item
-
-        raise RuntimeError(
-            f"{display_name} is not available in your OTCharts plan"
-        )
-
+class BiquoteFeed:
     def candles(self, symbol: str, limit: int = 120):
-        key = self.normalize(symbol)
+        symbol = symbol.replace(" OTC", "").strip()
+        api_symbol = SYMBOLS.get(symbol)
+
+        if not api_symbol:
+            raise RuntimeError(f"Unknown instrument: {symbol}")
+
         now = time.time()
+        cached = _cache.get(api_symbol)
 
-        with _lock:
-            cached = _cache.get(key)
-            if cached and now - cached["time"] < CACHE_SECONDS:
-                return cached["candles"]
+        if cached and now - cached["time"] < CACHE_SECONDS:
+            return cached["candles"]
 
-            instrument = self.resolve_symbol(symbol)
+        url = f"https://biquote.io/api/{api_symbol}/ohlc"
 
-            if instrument.open is False:
-                raise RuntimeError(f"{symbol} is closed at the broker")
+        response = httpx.get(
+            url,
+            params={"interval": "1m", "limit": limit},
+            timeout=15,
+        )
+        response.raise_for_status()
 
-            # 60-second candles; this is separate from signal expiry.
-            bars = self.client.candles(
-                "otc",
-                instrument.symbol,
-                tf=60,
-                limit=min(max(limit, 40), 300),
+        data = response.json()
+        bars = data.get("bars", [])
+
+        # Use only completed candles.
+        closed = [bar for bar in bars if not bar.get("isOpen", False)]
+
+        if len(closed) < 40:
+            raise RuntimeError("Not enough completed Forex candles")
+
+        result = []
+
+        for bar in closed:
+            timestamp = datetime.fromisoformat(
+                bar["openTime"].replace("Z", "+00:00")
+            ).timestamp()
+
+            result.append({
+                "time": int(timestamp),
+                "open": float(bar["open"]),
+                "high": float(bar["high"]),
+                "low": float(bar["low"]),
+                "close": float(bar["close"]),
+            })
+
+        result.sort(key=lambda candle: candle["time"])
+
+        # Do not generate signals from stale market data.
+        last_candle_time = result[-1]["time"]
+
+        if time.time() - (last_candle_time + 60) > 600:
+            raise RuntimeError(
+                "Forex market is closed or quotes are outdated"
             )
 
-            if not bars or len(bars) < 40:
-                raise RuntimeError("OTCharts returned fewer than 40 candles")
+        _cache[api_symbol] = {
+            "time": now,
+            "candles": result,
+        }
 
-            result = []
-            for bar in bars:
-                result.append({
-                    "time": bar.time,
-                    "open": float(bar.open),
-                    "high": float(bar.high),
-                    "low": float(bar.low),
-                    "close": float(bar.close),
-                })
-
-            _cache[key] = {
-                "time": now,
-                "candles": result,
-            }
-
-            return result
+        return result
 
 
 def get_feed(demo: bool):
-    return DemoFeed() if demo else LiveOTCFeed()
-
+    return DemoFeed() if demo else BiquoteFeed() # Temporary compatibility for the old diagnostic endpoint.
+class LiveOTCFeed:
+    def __init__(self):
+        raise RuntimeError("OTCharts is no longer used. Use Biquote Forex feed.")
