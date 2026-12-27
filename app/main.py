@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from dotenv import load_dotenv
 
-from app.feed import PAIRS, get_feed, LiveOTCFeed
+from app.feed import PAIRS, get_feed
 from app.strategy import analyze
 from app.telegram_bot import dp, TOKEN, bot
 
@@ -49,32 +49,13 @@ def dashboard():
 def status():
     return {
         "brand": "CRYPTO INCOME",
-        "market": "OTC",
+        "market": "FOREX",
         "expiry_seconds": 30,
         "mode": "DEMO" if DEMO else "LIVE_FEED",
         "live_feed_configured": not DEMO
     }
 
-@app.get("/api/otc-check")
-def otc_check():
-    try:
-        client = LiveOTCFeed()
-        symbols = client.get_symbols()
 
-        return {
-            "status": "OK",
-            "count": len(symbols),
-            "instruments": [
-                {
-                    "name": item.name,
-                    "symbol": item.symbol,
-                    "open": item.open
-                }
-                for item in symbols
-            ]
-        }
-    except Exception as exc:
-        raise HTTPException(503, str(exc))
 @app.get("/api/pairs")
 def pairs():
     return {"pairs": PAIRS}
