@@ -1,15 +1,12 @@
 
-"""Market-data adapters for CRYPTO INCOME.
-Demo candles are synthetic. Live candles are fetched from OTCharts.
-"""
+"""Market-data adapters for CRYPTO INCOME."""
 import math
 import os
 import random
-import re
-import threading
 import time
+import threading
 
-import httpx
+from otcharts import Client
 
 PAIRS = [
     "AUD/CAD OTC",
@@ -19,14 +16,9 @@ PAIRS = [
     "EUR/GBP OTC",
 ]
 
-BASE_URL = "https://otcharts.com"
-VENUE = "otc"
-TIMEFRAME = 30
-
-# Shared cache: website and Telegram use the same Python process.
 _cache = {}
-_symbols_cache = None
-_cache_lock = threading.RLock()
+_symbols = None
+_lock = threading.RLock()
 CACHE_SECONDS = 300
 
 
@@ -55,128 +47,77 @@ class DemoFeed:
 
 class LiveOTCFeed:
     def __init__(self):
-        self.api_key = os.getenv("OTCHARTS_API_KEY", "").strip()
-        if not self.api_key:
+        if not os.getenv("OTCHARTS_API_KEY", "").strip():
             raise RuntimeError("OTCHARTS_API_KEY is missing in Render")
 
-        self.client = httpx.Client(
-            base_url=BASE_URL,
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "User-Agent": "CryptoIncome/1.0",
-            },
-            timeout=15.0,
-        )
+        self.client = Client()
+
+    def get_symbols(self):
+        global _symbols
+
+        with _lock:
+            if _symbols is None:
+                _symbols = self.client.symbols("otc")
+            return _symbols
 
     @staticmethod
     def normalize(value):
-        value = re.sub(r"[^A-Z0-9]", "", str(value).upper())
-        return value.removesuffix("OTC")
-
-    def get_symbols(self):
-        global _symbols_cache
-
-        with _cache_lock:
-            if _symbols_cache is not None:
-                return _symbols_cache
-
-            response = self.client.get(
-                "/v1/symbols",
-                params={"venue": VENUE},
-            )
-            self.check_response(response, "symbols")
-
-            data = response.json()
-            symbols = data.get("symbols", [])
-
-            if not symbols:
-                raise RuntimeError("OTCharts returned an empty symbol list")
-
-            _symbols_cache = symbols
-            return symbols
+        return "".join(
+            char for char in str(value).upper()
+            if char.isalnum()
+        ).removesuffix("OTC")
 
     def resolve_symbol(self, display_name):
         wanted = self.normalize(display_name)
 
         for item in self.get_symbols():
-            name = self.normalize(item.get("name", ""))
-            symbol = self.normalize(item.get("symbol", ""))
-
-            if wanted == name or wanted == symbol:
+            if self.normalize(item.name) == wanted:
                 return item
 
         raise RuntimeError(
-            f"{display_name} was not found in the OTCharts OTC catalogue"
+            f"{display_name} is not available in your OTCharts plan"
         )
 
-    @staticmethod
-    def check_response(response, endpoint):
-        if response.status_code >= 400:
-            try:
-                detail = response.json().get("error", response.text)
-            except Exception:
-                detail = response.text
-
-            raise RuntimeError(
-                f"OTCharts {endpoint}: HTTP {response.status_code}: {detail}"
-            )
-
     def candles(self, symbol: str, limit: int = 120):
-        cache_key = self.normalize(symbol)
+        key = self.normalize(symbol)
         now = time.time()
 
-        with _cache_lock:
-            cached = _cache.get(cache_key)
+        with _lock:
+            cached = _cache.get(key)
             if cached and now - cached["time"] < CACHE_SECONDS:
                 return cached["candles"]
 
             instrument = self.resolve_symbol(symbol)
-            api_symbol = instrument["symbol"]
 
-            if instrument.get("open") is False:
-                raise RuntimeError(f"{symbol} is currently closed at the broker")
+            if instrument.open is False:
+                raise RuntimeError(f"{symbol} is closed at the broker")
 
-            response = self.client.get(
-                "/v1/candles",
-                params={
-                    "venue": VENUE,
-                    "symbol": api_symbol,
-                    "tf": TIMEFRAME,
-                    "limit": min(max(int(limit), 40), 500),
-                },
+            # 60-second candles; this is separate from signal expiry.
+            bars = self.client.candles(
+                "otc",
+                instrument.symbol,
+                tf=60,
+                limit=min(max(limit, 40), 300),
             )
-            self.check_response(response, "candles")
 
-            data = response.json()
-            rows = data.get("candles", [])
-
-            if not rows:
-                raise RuntimeError("OTCharts returned no candles")
-
-            gaps = data.get("gaps", {})
-            if gaps.get("runs", 0) > 0:
-                raise RuntimeError(
-                    "OTCharts candle history contains gaps; signal withheld"
-                )
+            if not bars or len(bars) < 40:
+                raise RuntimeError("OTCharts returned fewer than 40 candles")
 
             result = []
-            for candle in rows:
-                required = ("time", "open", "high", "low", "close")
-                if not all(key in candle for key in required):
-                    raise RuntimeError("OTCharts returned an incomplete candle")
-
+            for bar in bars:
                 result.append({
-                    "time": candle["time"],
-                    "open": float(candle["open"]),
-                    "high": float(candle["high"]),
-                    "low": float(candle["low"]),
-                    "close": float(candle["close"]),
+                    "time": bar.time,
+                    "open": float(bar.open),
+                    "high": float(bar.high),
+                    "low": float(bar.low),
+                    "close": float(bar.close),
                 })
 
-            _cache[cache_key] = {
+            _cache[key] = {
                 "time": now,
                 "candles": result,
             }
+
             return result
 
 
