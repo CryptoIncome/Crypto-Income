@@ -28,7 +28,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:11px 6px
 </div></main>
 <script>
 async function init(){const p=await fetch('/api/pairs').then(r=>r.json());document.querySelector('#pair').innerHTML=p.pairs.map(x=>`<option>${x}</option>`).join('');const s=await fetch('/api/status').then(r=>r.json());document.querySelector('#mode').textContent=s.mode==='DEMO'?'DEMO DATA — NOT LIVE':'LIVE FEED';}
-async function getSignal(){const symbol=document.querySelector('#pair').value;document.querySelector('#instrument').textContent=symbol;const r=await fetch('/api/signal/'+encodeURIComponent(symbol));const d=await r.json();const side=document.querySelector('#side');side.textContent=d.side;side.className='signal '+d.side.toLowerCase();document.querySelector('#score').textContent=d.score?d.score+'/100':'—';document.querySelector('#reason').textContent=d.reason;loadHistory();}
+async function getSignal(){const symbol=document.querySelector('#pair').value;document.querySelector('#instrument').textContent=symbol;const r=await fetch('/api/signal/'+encodeURIComponent(symbol));const d=await r.json();const side=document.querySelector('#side');side.textContent=d.side;side.className='signal '+d.side.toLowerCase();document.querySelector('#score').textContent=(d.score ?? '—')+'/100';document.querySelector('#reason').textContent=d.reason;loadHistory();}
 async function loadHistory(){const d=await fetch('/api/history').then(r=>r.json());document.querySelector('#history').innerHTML=d.items.length?d.items.map(x=>`<tr><td>${x.created_at}</td><td>${x.symbol}</td><td class="${x.side.toLowerCase()}">${x.side}</td></tr>`).join(''):'<tr><td colspan="3" class="muted">Пока нет сигналов</td></tr>';}
 init();
 </script></body></html>
