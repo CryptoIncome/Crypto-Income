@@ -55,7 +55,26 @@ def status():
         "live_feed_configured": not DEMO
     }
 
+@app.get("/api/otc-check")
+def otc_check():
+    try:
+        client = LiveOTCFeed()
+        symbols = client.get_symbols()
 
+        return {
+            "status": "OK",
+            "count": len(symbols),
+            "instruments": [
+                {
+                    "name": item.name,
+                    "symbol": item.symbol,
+                    "open": item.open
+                }
+                for item in symbols
+            ]
+        }
+    except Exception as exc:
+        raise HTTPException(503, str(exc))
 @app.get("/api/pairs")
 def pairs():
     return {"pairs": PAIRS}
