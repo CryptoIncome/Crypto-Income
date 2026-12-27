@@ -117,7 +117,8 @@ class BiquoteFeed:
 
 
 def get_feed(demo: bool):
-    return DemoFeed() if demo else BiquoteFeed() # Temporary compatibility for the old diagnostic endpoint.
+    return DemoFeed() if demo else BiquoteFeed() 
+    # Temporary compatibility for the old diagnostic endpoint.
 class LiveOTCFeed:
     def __init__(self):
         raise RuntimeError("OTCharts is no longer used. Use Biquote Forex feed.")
