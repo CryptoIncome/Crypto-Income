@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from dotenv import load_dotenv
 
-from app.feed import PAIRS, get_feed
+from app.feed import PAIRS, get_feed, LiveOTCFeed
 from app.strategy import analyze
 from app.telegram_bot import dp, TOKEN, bot
 
